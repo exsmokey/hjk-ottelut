@@ -30,3 +30,11 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add matches.json
           git diff --quiet && git diff --staged --quiet || (git commit -m "Päivitä otteluohjelma" && git push)
+
+          - name: Asenna riippuvuudet ja hae ottelut
+                  env:
+                    MYCLUB_ICS_URL: ${{ secrets.MYCLUB_ICS_URL }}
+                  run: |
+                    pip install requests playwright icalendar
+                    playwright install chromium
+                    python fetch_matches.py
