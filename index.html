@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HJK Juniorit – Tulevat ottelut</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen">
+  <header class="bg-[#0033A0] text-white shadow-md">
+    <div class="max-w-5xl mx-auto px-4 py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight">HJK Juniorit – Otteluohjelma</h1>
+        <p id="meta-info" class="text-blue-200 text-sm">Ladataan otteluita...</p>
+      </div>
+      <div class="text-sm bg-blue-900/60 px-3 py-1.5 rounded-lg self-start sm:self-auto">
+        Näytetään: <span id="visible-count" class="font-semibold">0</span> ottelua
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-5xl mx-auto px-4 py-6 space-y-6">
+    <section class="bg-white p-4 rounded-xl shadow-sm border border-slate-200 space-y-4">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <input
+          id="search-input"
+          type="text"
+          placeholder="Hae joukkuetta, vastustajaa tai kenttää..."
+          class="sm:col-span-2 w-full px-3.5 py-2 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#0033A0]"
+        />
+        <select
+          id="category-select"
+          class="w-full px-3.5 py-2 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-[#0033A0]"
+        >
+          <option value="ALL">Kaikki ikäluokat</option>
+        </select>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-4 text-sm">
+        <label class="inline-flex items-center gap-2 cursor-pointer">
+          <input id="home-only" type="checkbox" class="rounded text-[#0033A0] focus:ring-[#0033A0]" />
+          <span>Vain HJK:n kotiottelut</span>
+        </label>
+        <label class="inline-flex items-center gap-2 cursor-pointer">
+          <input id="changed-only" type="checkbox" class="rounded text-amber-600 focus:ring-amber-600" />
+          <span>Vain muuttuneet (72 h)</span>
+        </label>
+      </div>
+    </section>
+
+    <div id="matches-container" class="space-y-6"></div>
+  </main>
+
+  <script>
+    let allMatches = [];
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function formatFinnishDate(isoDate) {
+      if (!isoDate) return "Päivämäärä avoin";
+      const [y, m, d] = isoDate.split("-").map(Number);
+      const dateObj = new Date(y, m - 1, d);
+      const formatted = new Intl.DateTimeFormat("fi-FI", {
+        weekday: "long",
+        day: "numeric",
+        month: "numeric",
+        year: "numeric",
+      }).format(dateObj);
+      return formatted.charAt(0).toUpperCase() + formatted.slice(1);
+    }
+
+    function populateCategories(matches) {
+      const select = document.getElementById("category-select");
+      const categories = [...new Set(matches.map((m) => m.category))].sort((a, b) =>
+        a.localeCompare(b, "fi", { numeric: true })
+      );
+      categories.forEach((cat) => {
+        const opt = document.createElement("option");
+        opt.value = cat;
+        opt.textContent = cat;
+        select.appendChild(opt);
+      });
+    }
+
+    function renderMatches() {
+      const search = document.getElementById("search-input").value.toLowerCase().trim();
+      const selectedCat = document.getElementById("category-select").value;
+      const homeOnly = document.getElementById("home-only").checked;
+      const changedOnly = document.getElementById("changed-only").checked;
+
+      const filtered = allMatches.filter((m) => {
+        if (selectedCat !== "ALL" && m.category !== selectedCat) return false;
+        if (homeOnly && !m.is_hjk_home) return false;
+        if (changedOnly && !m.changed) return false;
+        if (search) {
+          const haystack = `${m.home} ${m.away} ${m.venue} ${m.city} ${m.competition}`.toLowerCase();
+          if (!haystack.includes(search)) return false;
+        }
+        return true;
+      });
+
+      document.getElementById("visible-count").textContent = filtered.length;
+      const container = document.getElementById("matches-container");
+
+      if (filtered.length === 0) {
+        container.innerHTML = `
+          <div class="bg-white p-8 rounded-xl border border-slate-200 text-center text-slate-500">
+            Ei hakuehtoja vastaavia otteluita.
+          </div>`;
+        return;
+      }
+
+      const grouped = filtered.reduce((acc, match) => {
+        (acc[match.date] = acc[match.date] || []).push(match);
+        return acc;
+      }, {});
+
+      container.innerHTML = Object.entries(grouped)
+        .map(([date, games]) => {
+          const rows = games
+            .map((g) => {
+              const mapsQuery = encodeURIComponent(`${g.venue} ${g.city}`.trim());
+              const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${mapsQuery}`;
+              const homeClass = g.home.toLowerCase().includes("hjk") ? "font-bold text-slate-900" : "text-slate-700";
+              const awayClass = g.away.toLowerCase().includes("hjk") ? "font-bold text-slate-900" : "text-slate-700";
+
+              return `
+                <div class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50 transition">
+                  <div class="flex items-start sm:items-center gap-3.5">
+                    <div class="min-w-[3.5rem] text-center">
+                      <span class="block text-base font-bold text-[#0033A0]">${escapeHtml(g.time || "—")}</span>
+                      <span class="inline-block mt-0.5 px-2 py-0.5 text-xs font-semibold rounded bg-blue-100 text-[#0033A0]">
+                        ${escapeHtml(g.category)}
+                      </span>
+                    </div>
+                    <div>
+                      <div class="text-base">
+                        <span class="${homeClass}">${escapeHtml(g.home)}</span>
+                        <span class="text-slate-400 mx-1.5">–</span>
+                        <span class="${awayClass}">${escapeHtml(g.away)}</span>
+                      </div>
+                      <div class="text-xs text-slate-500 mt-0.5">${escapeHtml(g.competition)}</div>
+                      ${
+                        g.changed
+                          ? `<div class="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-900">
+                               Muuttunut: ${escapeHtml(g.change_note)}
+                             </div>`
+                          : ""
+                      }
+                    </div>
+                  </div>
+                  <div class="sm:text-right pl-[4.35rem] sm:pl-0">
+                    <a href="${mapsUrl}" target="_blank" rel="noopener" class="text-sm font-medium text-slate-700 hover:text-[#0033A0] underline decoration-slate-300">
+                      ${escapeHtml(g.venue)}
+                    </a>
+                    ${g.city ? `<div class="text-xs text-slate-400">${escapeHtml(g.city)}</div>` : ""}
+                  </div>
+                </div>`;
+            })
+            .join("");
+
+          return `
+            <section class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+              <div class="bg-slate-100 px-4 py-2.5 border-b border-slate-200 font-semibold text-slate-700 text-sm">
+                ${escapeHtml(formatFinnishDate(date))}
+              </div>
+              <div class="divide-y divide-slate-100">${rows}</div>
+            </section>`;
+        })
+        .join("");
+    }
+
+    async function init() {
+      try {
+        const res = await fetch(`./matches.json?t=${Date.now()}`);
+        const data = await res.json();
+        allMatches = data.matches || [];
+
+        const updatedDate = new Date(data.updated_at);
+        document.getElementById("meta-info").textContent =
+          `Päivitetty: ${updatedDate.toLocaleString("fi-FI")} • Seuraavat 60 pv`;
+
+        populateCategories(allMatches);
+        renderMatches();
+      } catch (err) {
+        document.getElementById("meta-info").textContent = "Virhe ladattaessa ottelutietoja.";
+        console.error(err);
+      }
+    }
+
+    ["search-input", "category-select", "home-only", "changed-only"].forEach((id) => {
+      document.getElementById(id).addEventListener("input", renderMatches);
+      document.getElementById(id).addEventListener("change", renderMatches);
+    });
+
+    init();
+  </script>
+</body>
+</html>
