@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 import requests
 from icalendar import Calendar
 
-CLUB_ID = "65"  # HJK:n julkinen seuratunnus Palloliiton tulospalvelussa
+CLUB_ID = "1"  # HJK:n julkinen seuratunnus Palloliiton tulospalvelussa
 OUTPUT_FILE = "matches.json"
 HELSINKI_TZ = ZoneInfo("Europe/Helsinki")
 
