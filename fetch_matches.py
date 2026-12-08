@@ -7,11 +7,8 @@ from zoneinfo import ZoneInfo
 import requests
 from icalendar import Calendar
 
-CLUB_IDS = [
-    value.strip()
-    for value in os.environ.get("PALLOLIITTO_CLUB_IDS", "5,1").split(",")
-    if value.strip()
-]
+# HJK:n Palloliiton Tulospalvelu club_id.
+CLUB_IDS = [value.strip() for value in os.environ.get("PALLOLIITTO_CLUB_IDS", "10061").split(",") if value.strip()]
 OUTPUT_FILE = "matches.json"
 HELSINKI_TZ = ZoneInfo("Europe/Helsinki")
 
@@ -47,8 +44,7 @@ def is_junior_match(match: dict) -> bool:
         return False
     if JUNIOR_CATEGORY_RE.match(category):
         return True
-
-    return bool(re.search(r"(?:hjk\s*|)\s*[pt]\s*\d{1,2}|hjk\s+(?:junior|akatemia|naiset)", text, re.I))
+    return bool(re.search(r"(?:hjk\s*|)\s*[pt]\s*\d{1,2}|hjk\s+(?:junior|akatemia)", text, re.I))
 
 
 def load_previous_matches(filepath: str) -> dict:
@@ -79,9 +75,10 @@ def fetch_matches_api(date_from: str, date_to: str) -> list:
             params["api_key"] = api_key
         try:
             resp = requests.get(url, params=params, headers=headers, timeout=20)
+            print(f"Palloliitto club_id={club_id}: HTTP {resp.status_code}")
             if resp.status_code != 200:
-                print(f"Palloliitto club_id={club_id}: HTTP {resp.status_code}")
                 continue
+
             payload = resp.json()
             matches = payload.get("matches") if isinstance(payload, dict) else payload
             if not isinstance(matches, list):
@@ -98,18 +95,50 @@ def fetch_matches_api(date_from: str, date_to: str) -> list:
     return all_matches
 
 
+def fetch_via_tulospalvelu() -> list:
+    """Varmuustie: lataa tulospalvelun seurasivun ja poimii sen mukana lähetetyt ottelut."""
+    from playwright.sync_api import sync_playwright
+
+    captured = []
+    target_url = "https://tulospalvelu.palloliitto.fi/team/club/10061"
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        page = browser.new_page(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+
+        def handle_response(response):
+            content_type = response.headers.get("content-type", "").lower()
+            if "json" not in content_type:
+                return
+            try:
+                payload = response.json()
+                matches = payload.get("matches") if isinstance(payload, dict) else None
+                if isinstance(matches, list):
+                    captured.extend(matches)
+            except Exception:
+                pass
+
+        page.on("response", handle_response)
+        page.goto(target_url, wait_until="networkidle", timeout=45000)
+        page.wait_for_timeout(3000)
+        browser.close()
+
+    unique = {}
+    for match in captured:
+        match_id = str(match.get("match_id") or "")
+        if match_id:
+            unique[match_id] = match
+    print(f"Palloliitto (selainhaku): {len(unique)} ottelua.")
+    return list(unique.values())
+
+
 def parse_teams_from_summary(summary: str, default_team: str) -> tuple[str, str]:
-    cleaned = re.sub(
-        r"^(harjoituspeli|harjoitusottelu|harkkapeli|ottelu|peli)\s*[:\-–]\s*",
-        "", summary.strip(), flags=re.IGNORECASE,
-    )
+    cleaned = re.sub(r"^(harjoituspeli|harjoitusottelu|harkkapeli|ottelu|peli)\s*[:\-–]\s*", "", summary.strip(), flags=re.IGNORECASE)
     for sep in [" – ", " - ", " vs. ", " vs ", " VS "]:
         if sep in cleaned:
             left, right = cleaned.split(sep, 1)
             return left.strip(), right.strip()
     if cleaned.lower().startswith("vs ") or cleaned.lower().startswith("vs. "):
-        opponent = re.sub(r"^vs\.?\s+", "", cleaned, flags=re.IGNORECASE).strip()
-        return default_team, opponent
+        return default_team, re.sub(r"^vs\.?\s+", "", cleaned, flags=re.IGNORECASE).strip()
     return default_team, cleaned
 
 
@@ -183,7 +212,7 @@ def is_duplicate_of_official(myclub_game: dict, official_games: list) -> bool:
         if off["category"].lower() != myclub_game["category"].lower():
             continue
         off_words = {w for w in re.findall(r"[a-zåäö0-9]{3,}", f"{off['home']} {off['away']}".lower()) if w not in ignore_words}
-        if mc_words and off_words and (mc_words & off_words):
+        if mc_words and off_words and mc_words & off_words:
             return True
     return False
 
@@ -193,6 +222,7 @@ def apply_change_tracking(match: dict, previous: dict, now_iso: str) -> dict:
     prev = previous.get(match_id)
     changed_at = prev.get("changed_at") if prev else None
     change_note = prev.get("change_note") if prev else None
+
     if prev:
         diffs = []
         if prev.get("date") != match["date"] or prev.get("time") != match["time"]:
@@ -226,7 +256,13 @@ def apply_change_tracking(match: dict, previous: dict, now_iso: str) -> dict:
 def build_schedule():
     today = datetime.now(HELSINKI_TZ).strftime("%Y-%m-%d")
     end_date = (datetime.now(HELSINKI_TZ) + timedelta(days=60)).strftime("%Y-%m-%d")
+
     raw_matches = fetch_matches_api(today, end_date)
+    if not raw_matches:
+        try:
+            raw_matches = fetch_via_tulospalvelu()
+        except Exception as exc:
+            print(f"Selainhaku epäonnistui: {exc}")
 
     previous = load_previous_matches(OUTPUT_FILE)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -256,8 +292,7 @@ def build_schedule():
         }
         processed.append(apply_change_tracking(item, previous, now_iso))
 
-    myclub_games = fetch_myclub_matches(today, end_date)
-    for mc in myclub_games:
+    for mc in fetch_myclub_matches(today, end_date):
         if mc["match_id"] in seen_ids or is_duplicate_of_official(mc, processed):
             continue
         seen_ids.add(mc["match_id"])
